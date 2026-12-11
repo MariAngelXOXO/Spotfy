@@ -1,6 +1,6 @@
-# Spotfy
+# Ritmly
 
-Aplicativo demonstrativo de streaming musical com interface inspirada no Spotify. A aplicação usa HTML5, CSS3 e JavaScript no frontend; Node.js e Express na API; e MySQL como banco relacional. A API e o frontend trocam dados em JSON.
+Ritmly é um aplicativo demonstrativo de streaming musical com interface inspirada em serviços de música. A aplicação usa HTML5, CSS3 e JavaScript no frontend; Node.js e Express na API; e MySQL como banco relacional. A API e o frontend trocam dados em JSON.
 
 ## Requisitos
 
@@ -25,6 +25,8 @@ GRANT ALL PRIVILEGES ON spotfy.* TO 'spotfy_app'@'localhost';
 ```
 
 Configure `DB_USER` e `DB_PASSWORD` em `backend/.env` com o usuário e a senha que você criou. Não compartilhe nem versione `backend/.env`. Na primeira inicialização, a API cria as tabelas e as faixas de demonstração dentro do banco `DB_NAME`; o usuário da aplicação não precisa de privilégios para criar outros bancos.
+
+Se o MySQL local usar `caching_sha2_password` sem TLS, defina `DB_ALLOW_PUBLIC_KEY_RETRIEVAL=true` em `backend/.env`. O backend só permite essa opção em desenvolvimento com `DB_HOST=localhost`, `127.0.0.1` ou `::1`; ela é recusada em produção e para bancos remotos. Para conexões remotas, use TLS ou uma chave pública confiável.
 
 Instale as dependências e inicie a API:
 
@@ -51,10 +53,10 @@ Abra o endereço exibido pelo Vite (normalmente `http://localhost:5173`). O Vite
 ## Funcionalidades
 
 - Cadastro, login e logout com senhas protegidas e sessões em cookies HttpOnly.
-- Visualização e edição de nome/e-mail, troca de senha e exclusão da conta.
-- Catálogo pesquisável e player de amostras.
-- CRUD de playlists e edição de suas faixas.
-- Favoritos e playlists isolados por usuário.
+- Perfil com foto, nome público e apelido único; edição de e-mail e senha.
+- Pesquisa por músicas, cantores, álbuns, contas e playlists públicas.
+- Playlists com nome e capa, edição de faixas e visualização pública.
+- Aba de músicas favoritas privada por conta.
 - API REST JSON, validação de dados e rotas protegidas.
 - Relacionamentos MySQL com chaves estrangeiras e exclusão em cascata.
 - Layout responsivo.
@@ -67,7 +69,9 @@ Consulte [docs/requisitos-e-planejamento.md](./docs/requisitos-e-planejamento.md
 
 Autenticação: `POST /api/auth/register`, `POST /api/auth/login` e `POST /api/auth/logout`.
 
-Rotas autenticadas: `GET/PATCH/DELETE /api/me`, `PUT /api/me/password`, `GET /api/tracks?search=...`, `GET /api/favorites`, `POST/DELETE /api/favorites/:trackId`, `GET/POST /api/playlists`, `PATCH/DELETE /api/playlists/:playlistId` e `POST/DELETE /api/playlists/:playlistId/tracks/:trackId`.
+Rotas autenticadas: `GET/PATCH/DELETE /api/me`, `PUT /api/me/password`, `GET /api/tracks`, `GET /api/search?q=...`, `GET /api/accounts/:accountId`, `GET /api/favorites`, `POST/DELETE /api/favorites/:trackId`, `GET/POST /api/playlists`, `GET/PATCH/DELETE /api/playlists/:playlistId` e `POST/DELETE /api/playlists/:playlistId/tracks/:trackId`.
+
+Contas e playlists são públicas e pesquisáveis; e-mails e músicas favoritas não são expostos. Apenas o proprietário pode alterar ou excluir suas playlists. Fotos e capas são convertidas para WebP e limitadas a 256 KB.
 
 O esquema relacional está em [backend/database/schema.sql](./backend/database/schema.sql). O projeto aplica esse esquema automaticamente ao iniciar a API.
 
@@ -86,7 +90,7 @@ O repositório Git local já está inicializado. O `.gitignore` exclui dependên
 
 ```powershell
 git add .
-git commit -m "Initial Spotfy application"
+git commit -m "Initial Ritmly application"
 git branch -M main
 git remote add origin https://github.com/SEU_USUARIO/SEU_REPOSITORIO.git
 git push -u origin main

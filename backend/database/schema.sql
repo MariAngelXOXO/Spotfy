@@ -1,11 +1,14 @@
 CREATE TABLE IF NOT EXISTS users (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   display_name VARCHAR(60) NOT NULL,
+  nickname VARCHAR(32) NOT NULL,
   email VARCHAR(254) NOT NULL,
   password_hash VARCHAR(200) NOT NULL,
+  avatar_data MEDIUMBLOB NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY users_email_unique (email)
+  UNIQUE KEY users_email_unique (email),
+  UNIQUE KEY users_nickname_unique (nickname)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -33,6 +36,7 @@ CREATE TABLE IF NOT EXISTS playlists (
   id CHAR(36) NOT NULL,
   user_id BIGINT UNSIGNED NOT NULL,
   name VARCHAR(60) NOT NULL,
+  cover_data MEDIUMBLOB NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   KEY playlists_user_created (user_id, created_at),

@@ -11,21 +11,41 @@ const PORT = Number(process.env.PORT || 3001);
 const HOST = process.env.HOST || "127.0.0.1";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const COOKIE_NAME = "spotfy_session";
+const MAX_IMAGE_BYTES = 256 * 1024;
+const IMAGE_DATA_URI = /^data:image\/webp;base64,([A-Za-z0-9+/]+={0,2})$/;
 const scryptAsync = promisify(scrypt);
 
 function hashToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function validateCredentials({ displayName, email, password }, includeName) {
+function validateCredentials({ displayName, nickname, email, password }, includeName) {
   if (includeName && (typeof displayName !== "string" || !displayName.trim() || displayName.trim().length > 60)) {
     return "O nome deve ter entre 1 e 60 caracteres.";
+  }
+  if (includeName && (typeof nickname !== "string" || !/^[\p{L}\p{N}][\p{L}\p{N}_.-]{2,23}$/u.test(nickname.trim()))) {
+    return "O apelido deve ter entre 3 e 24 caracteres e usar apenas letras, números, ponto, hífen ou sublinhado.";
   }
   if (typeof email !== "string" || email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
     return "Informe um e-mail válido.";
   }
   if (typeof password !== "string" || password.length < 8 || password.length > 128) {
     return "A senha deve ter entre 8 e 128 caracteres.";
+  }
+  return null;
+}
+
+function validateImageData(image) {
+  if (image === null) return null;
+  if (typeof image !== "string") return "A imagem enviada é inválida.";
+  const match = IMAGE_DATA_URI.exec(image);
+  if (!match) return "Envie uma imagem WebP válida.";
+  const data = Buffer.from(match[1], "base64");
+  if (data.length > MAX_IMAGE_BYTES) return "A imagem deve ter no máximo 256 KB.";
+  if (data.toString("base64") !== match[1] ||
+      data.toString("ascii", 0, 4) !== "RIFF" ||
+      data.toString("ascii", 8, 12) !== "WEBP") {
+    return "Envie uma imagem WebP válida.";
   }
   return null;
 }
@@ -64,7 +84,7 @@ function createApp(store) {
     if (request.method === "OPTIONS") return response.sendStatus(204);
     next();
   });
-  app.use(express.json({ limit: "16kb", strict: true }));
+  app.use(express.json({ limit: "1mb", strict: true }));
   app.use(cookieParser());
   app.use("/api", (_request, response, next) => {
     response.setHeader("Cache-Control", "no-store");
@@ -80,6 +100,7 @@ function createApp(store) {
 
     const user = await store.createUser({
       displayName: body.displayName.trim(),
+      nickname: body.nickname.trim().toLocaleLowerCase("pt-BR"),
       email: body.email.trim().toLowerCase(),
       passwordHash: await hashPassword(body.password)
     });
@@ -147,18 +168,34 @@ function createApp(store) {
 
   protectedApi.use(requireAuthentication);
 
-  protectedApi.get("/me", (request, response) => response.json(request.user));
+  protectedApi.get("/me", async (request, response) => {
+    const user = await store.getUserById(request.user.id);
+    return user ? response.json(user) : response.status(404).json({ error: "Conta não encontrada." });
+  });
   protectedApi.patch("/me", async (request, response) => {
     const body = request.body || {};
     const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+    const rawNickname = body.nickname === undefined ? request.user.nickname : body.nickname;
+    const nickname = typeof rawNickname === "string" ? rawNickname.trim().toLocaleLowerCase("pt-BR") : "";
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     if (!displayName || displayName.length > 60) {
       return response.status(400).json({ error: "O nome deve ter entre 1 e 60 caracteres." });
     }
+    if (!/^[\p{L}\p{N}][\p{L}\p{N}_.-]{2,23}$/u.test(nickname)) {
+      return response.status(400).json({ error: "O apelido deve ter entre 3 e 24 caracteres e usar apenas letras, números, ponto, hífen ou sublinhado." });
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
       return response.status(400).json({ error: "Informe um e-mail válido." });
     }
-    const user = await store.updateUser(request.user.id, { displayName, email });
+    const hasAvatar = Object.prototype.hasOwnProperty.call(body, "avatar");
+    const avatarError = hasAvatar ? validateImageData(body.avatar) : null;
+    if (avatarError) return response.status(400).json({ error: avatarError });
+    const user = await store.updateUser(request.user.id, {
+      displayName,
+      nickname,
+      email,
+      ...(hasAvatar ? { avatar: body.avatar } : {})
+    });
     return user ? response.json(user) : response.status(404).json({ error: "Conta não encontrada." });
   });
   protectedApi.put("/me/password", async (request, response) => {
@@ -189,6 +226,20 @@ function createApp(store) {
     }
     return response.json(await store.getTracks(search || ""));
   });
+  protectedApi.get("/search", async (request, response) => {
+    const query = request.query.q;
+    if (typeof query !== "string" || !query.trim() || query.trim().length > 100) {
+      return response.status(400).json({ error: "Informe um termo de busca entre 1 e 100 caracteres." });
+    }
+    return response.json(await store.search(query.trim()));
+  });
+  protectedApi.get("/accounts/:accountId", async (request, response) => {
+    if (!/^\d+$/.test(request.params.accountId)) {
+      return response.status(404).json({ error: "Conta não encontrada." });
+    }
+    const account = await store.getPublicAccount(request.params.accountId);
+    return account ? response.json(account) : response.status(404).json({ error: "Conta não encontrada." });
+  });
   protectedApi.get("/favorites", async (request, response) => {
     response.json(await store.getFavorites(request.user.id));
   });
@@ -211,14 +262,34 @@ function createApp(store) {
     if (!name || name.length > 60) {
       return response.status(400).json({ error: "O nome da playlist deve ter entre 1 e 60 caracteres." });
     }
-    return response.status(201).json(await store.createPlaylist(request.user.id, randomUUID(), name));
+    const hasCover = Object.prototype.hasOwnProperty.call(request.body, "cover");
+    const coverError = hasCover ? validateImageData(request.body.cover) : null;
+    if (coverError) return response.status(400).json({ error: coverError });
+    return response.status(201).json(await store.createPlaylist(
+      request.user.id,
+      randomUUID(),
+      name,
+      hasCover ? request.body.cover : null
+    ));
+  });
+  protectedApi.get("/playlists/:playlistId", async (request, response) => {
+    const playlist = await store.getPlaylist(request.params.playlistId);
+    return playlist ? response.json(playlist) : response.status(404).json({ error: "Playlist não encontrada." });
   });
   protectedApi.patch("/playlists/:playlistId", async (request, response) => {
     const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
     if (!name || name.length > 60) {
       return response.status(400).json({ error: "O nome da playlist deve ter entre 1 e 60 caracteres." });
     }
-    const playlist = await store.updatePlaylist(request.user.id, request.params.playlistId, name);
+    const hasCover = Object.prototype.hasOwnProperty.call(request.body, "cover");
+    const coverError = hasCover ? validateImageData(request.body.cover) : null;
+    if (coverError) return response.status(400).json({ error: coverError });
+    const playlist = await store.updatePlaylist(
+      request.user.id,
+      request.params.playlistId,
+      name,
+      hasCover ? request.body.cover : undefined
+    );
     return playlist ? response.json(playlist) : response.status(404).json({ error: "Playlist não encontrada." });
   });
   protectedApi.delete("/playlists/:playlistId", async (request, response) => {
@@ -262,7 +333,7 @@ if (require.main === module) {
   store.initialize()
     .then(() => {
       createApp(store).listen(PORT, HOST, () => {
-        console.log(`API Spotfy com Express disponível em http://${HOST}:${PORT}`);
+        console.log(`API Ritmly com Express disponível em http://${HOST}:${PORT}`);
       });
     })
     .catch(async (error) => {

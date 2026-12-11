@@ -1,14 +1,15 @@
-# Especificação e planejamento — Spotfy
+# Especificação e planejamento — Ritmly
 
 ## 1. Visão do projeto
 
-O Spotfy é um protótipo educacional de streaming musical com interface inspirada em serviços de música. Uma pessoa pode criar uma conta, pesquisar faixas demonstrativas, reproduzi-las, marcar favoritas e montar playlists privadas. Não utiliza o catálogo nem a conta oficial do Spotify.
+O Ritmly é um protótipo educacional de streaming musical com interface inspirada em serviços de música. Uma pessoa pode criar um perfil com foto e apelido, pesquisar músicas e contas, reproduzir faixas demonstrativas, marcar favoritas privadas e criar playlists públicas. Não utiliza o catálogo nem a conta oficial do Spotify.
 
 ### Escopo da versão atual
 
 - Cadastro, login, logout e gerenciamento básico da conta.
-- Catálogo demonstrativo com pesquisa e amostras de áudio externas.
-- Favoritos e playlists pertencentes ao usuário autenticado.
+- Catálogo demonstrativo com pesquisa por músicas, cantores e álbuns.
+- Contas e playlists públicas, pesquisáveis por qualquer pessoa autenticada.
+- Favoritos privados e alterações em playlists restritas ao proprietário.
 - Interface responsiva para desktop e dispositivos móveis.
 - API REST JSON, aplicação Express e persistência relacional MySQL.
 
@@ -16,33 +17,34 @@ O Spotfy é um protótipo educacional de streaming musical com interface inspira
 
 - Integração com a API oficial do Spotify.
 - Upload de áudio, catálogo comercial, assinaturas e pagamentos.
-- Recuperação de senha por e-mail, login social e perfis públicos.
+- Recuperação de senha por e-mail, login social e recursos sociais como seguir contas.
 - Aplicativo móvel nativo e reprodução de faixas completas licenciadas.
 
 ## 2. Principais funcionalidades
 
-1. **Conta:** cadastrar-se, autenticar-se, encerrar a sessão, editar nome/e-mail, alterar senha e excluir a conta.
-2. **Descoberta:** visualizar faixas e buscar por título, artista, álbum ou gênero.
+1. **Conta:** cadastrar-se com apelido único, usar foto de perfil, editar dados, alterar senha e excluir a conta.
+2. **Descoberta:** pesquisar músicas, cantores, álbuns, contas públicas e playlists públicas.
 3. **Reprodução:** tocar e pausar amostras, avançar ou voltar na lista, ajustar volume e posição.
 4. **Favoritos:** adicionar e remover faixas da biblioteca pessoal.
-5. **Playlists:** criar, listar, renomear e excluir playlists; adicionar/remover faixas.
+5. **Playlists:** criar playlists com nome e capa, listar e pesquisar coleções públicas; o proprietário pode editar, excluir e adicionar/remover faixas.
 6. **Proteção:** exigir sessão válida nas rotas de conta, catálogo, favoritos e playlists.
 
 ## 3. Requisitos funcionais
 
 | ID | Requisito | Critério de aceite |
 |---|---|---|
-| RF-01 | Cadastro de usuário | Um nome válido, e-mail válido e senha de 8–128 caracteres criam uma conta; e-mail repetido retorna conflito. |
+| RF-01 | Cadastro de usuário | Um nome e apelido único válidos, e-mail válido e senha de 8–128 caracteres criam uma conta; e-mail ou apelido repetido retorna conflito. |
 | RF-02 | Autenticação | Credenciais válidas iniciam uma sessão; credenciais inválidas são recusadas; logout invalida a sessão. |
-| RF-03 | Perfil | Usuário autenticado consulta e atualiza nome/e-mail; e-mail inválido ou já utilizado é rejeitado. |
+| RF-03 | Perfil | Usuário autenticado consulta e atualiza nome, apelido, e-mail e foto; e-mail inválido ou apelido já utilizado é rejeitado. |
 | RF-04 | Segurança da conta | A troca de senha exige a senha atual; excluir a conta remove os dados dependentes. |
-| RF-05 | Catálogo e busca | Usuário autenticado lista faixas e filtra por título, artista, álbum ou gênero. |
+| RF-05 | Catálogo e busca | Usuário autenticado pesquisa músicas, cantores, álbuns, contas e playlists; contas e playlists públicas não expõem e-mail ou favoritos. |
 | RF-06 | Player | A pessoa pode reproduzir/pausar amostras e usar os controles disponíveis no player. |
 | RF-07 | Favoritos | Usuário pode curtir/remover faixas; a lista é exclusiva da própria conta. |
-| RF-08 | Playlists | Usuário pode criar, consultar, renomear e excluir as próprias playlists. |
+| RF-08 | Playlists | Usuário pode criar playlists com nome e capa; playlists são públicas para consulta e apenas o proprietário pode editar/excluir. |
 | RF-09 | Faixas da playlist | Usuário pode adicionar/remover faixas; uma playlist não repete a mesma faixa. |
-| RF-10 | Autorização | Rotas privadas sem sessão válida retornam HTTP 401; recursos de outra conta não podem ser consultados ou alterados. |
+| RF-10 | Autorização | Rotas sem sessão válida retornam HTTP 401; perfis e playlists públicas podem ser consultados, mas apenas o proprietário pode alterá-las. |
 | RF-11 | Respostas e erros | A API recebe/devolve JSON e informa erros de validação, autenticação e recursos inexistentes com status HTTP apropriado. |
+| RF-12 | Imagens | Fotos e capas são convertidas para WebP e limitadas a 256 KB antes de persistir no MySQL. |
 
 ## 4. Requisitos não funcionais
 
@@ -52,7 +54,7 @@ O Spotfy é um protótipo educacional de streaming musical com interface inspira
 | RNF-02 | Segurança de credenciais | Senhas nunca são armazenadas em texto puro; sessões usam token aleatório, armazenam seu hash e usam cookie HttpOnly/SameSite. Em produção, o cookie recebe `Secure`. |
 | RNF-03 | Segurança de dados | SQL usa parâmetros preparados; operações pessoais sempre limitam a consulta pelo ID do usuário autenticado. |
 | RNF-04 | Integridade | Banco MySQL usa InnoDB, chaves primárias/estrangeiras, unicidade de e-mail e unicidade de favoritos/faixas por playlist. |
-| RNF-05 | Validação | API valida os dados no servidor, limita JSON a 16 KB e não confia apenas na validação HTML do navegador. |
+| RNF-05 | Validação | API valida os dados no servidor, limita JSON a 1 MB e cada imagem a 256 KB; não confia apenas na validação HTML do navegador. |
 | RNF-06 | Manutenibilidade | Frontend, API, persistência e esquema ficam organizados em áreas separadas e documentadas. |
 | RNF-07 | Configuração | Credenciais ficam em `backend/.env`, fora do Git; `backend/.env.example` documenta as variáveis necessárias. |
 | RNF-08 | Compatibilidade | Execução com Node.js 22.13+ e MySQL 8.0 ou compatível. |
@@ -64,16 +66,16 @@ O Spotfy é um protótipo educacional de streaming musical com interface inspira
 
 | ID | Regra |
 |---|---|
-| RN-01 | O e-mail identifica uma conta e não pode ser reutilizado; cadastro e atualização normalizam o e-mail para minúsculas. |
+| RN-01 | E-mail e apelido identificam uma conta e não podem ser reutilizados; cadastro e atualização normalizam ambos para minúsculas. |
 | RN-02 | O nome de exibição deve conter de 1 a 60 caracteres depois de removidos espaços nas extremidades. |
 | RN-03 | A senha deve conter de 8 a 128 caracteres; somente o hash scrypt e o salt são persistidos. |
 | RN-04 | O cookie de sessão dura até sete dias; o servidor mantém somente o hash do token e sua data de expiração. |
 | RN-05 | Somente uma sessão válida permite acessar catálogo, perfil, favoritos e playlists. Cadastro, login, logout e health check são públicos. |
-| RN-06 | Cada playlist pertence a um usuário; seu nome deve conter de 1 a 60 caracteres. |
-| RN-07 | Apenas o proprietário pode listar, renomear, alterar ou excluir uma playlist. |
+| RN-06 | Cada playlist pertence a um usuário, tem nome de 1 a 60 caracteres e pode ter capa WebP. |
+| RN-07 | Perfis e playlists são públicos para pesquisa e consulta; somente o proprietário pode alterar ou excluir playlists. |
 | RN-08 | Uma faixa só pode aparecer uma vez em cada playlist e uma vez nos favoritos de cada usuário. |
 | RN-09 | A exclusão de um usuário remove suas sessões, playlists, faixas de playlists e favoritos por cascata. |
-| RN-10 | As faixas do catálogo são compartilhadas e demonstrativas; playlists e favoritos são dados pessoais. |
+| RN-10 | As faixas do catálogo são compartilhadas e demonstrativas; playlists são públicas e favoritos permanecem privados por conta. |
 
 ## 6. Modelagem relacional
 
@@ -81,10 +83,10 @@ O esquema implementado está em [`backend/database/schema.sql`](../backend/datab
 
 | Tabela | Responsabilidade e campos principais |
 |---|---|
-| `users` | Contas: `id`, `display_name`, `email` único, `password_hash`, `created_at`. |
+| `users` | Contas públicas: `id`, apelido único, `display_name`, foto WebP; e-mail e `password_hash` não são expostos na pesquisa. |
 | `sessions` | Sessões: `token_hash`, `user_id`, `expires_at`; relação muitos-para-um com `users`. |
 | `tracks` | Catálogo global: `id`, título, artista, álbum, gênero, duração, capa e URL de áudio. |
-| `playlists` | Playlists: `id`, `user_id`, nome e data de criação. |
+| `playlists` | Playlists públicas: `id`, `user_id`, nome, capa WebP e data de criação. |
 | `playlist_tracks` | Associação playlist/faixa com posição; chave primária composta impede duplicatas. |
 | `favorites` | Associação usuário/faixa; chave primária composta impede duplicatas. |
 

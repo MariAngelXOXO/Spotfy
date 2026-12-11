@@ -1,16 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 async function api(path, options) {
-  const response = await fetch(`/api${path}`, {
-    ...options,
-    headers: { ...(options?.body ? { "Content-Type": "application/json" } : {}), ...options?.headers }
-  });
-  const data = response.status === 204 ? null : await response.json();
+  let response;
+  try {
+    response = await fetch(`/api${path}`, {
+      ...options,
+      headers: { ...(options?.body ? { "Content-Type": "application/json" } : {}), ...options?.headers }
+    });
+  } catch {
+    throw new Error("Não foi possível acessar a API. Verifique se o backend está em execução e tente novamente.");
+  }
+  let data = null;
+  if (response.status !== 204 && response.headers.get("content-type")?.includes("application/json")) {
+    try {
+      data = await response.json();
+    } catch {
+      if (response.ok) throw new Error("O servidor retornou uma resposta inválida.");
+    }
+  }
   if (!response.ok) {
-    const error = new Error(data?.error || "Não foi possível concluir a solicitação.");
+    const message = response.status >= 500
+      ? "Não foi possível conectar ao servidor. Verifique se a API e o MySQL estão em execução."
+      : "Não foi possível concluir a solicitação.";
+    const error = new Error(data?.error || message);
     error.status = response.status;
     throw error;
   }
+  if (response.status !== 204 && data === null) throw new Error("O servidor retornou uma resposta inválida.");
   return data;
 }
 
@@ -41,9 +57,52 @@ function formatTime(seconds) {
   return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 }
 
+async function prepareImage(file, dimension = 384) {
+  if (!file || !file.type.startsWith("image/")) throw new Error("Escolha um arquivo de imagem.");
+  if (file.size > 10 * 1024 * 1024) throw new Error("A imagem original deve ter no máximo 10 MB.");
+
+  const image = await createImageBitmap(file);
+  if (image.width * image.height > 16_000_000) {
+    image.close();
+    throw new Error("A imagem não pode ultrapassar 16 megapixels.");
+  }
+  const side = Math.min(image.width, image.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = dimension;
+  canvas.height = dimension;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    image.close();
+    throw new Error("Não foi possível preparar a imagem neste navegador.");
+  }
+  context.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, dimension, dimension);
+  image.close();
+
+  for (const quality of [0.86, 0.76, 0.66, 0.56]) {
+    const blob = await new Promise((resolve, reject) => {
+      canvas.toBlob((result) => result ? resolve(result) : reject(new Error("Não foi possível converter a imagem.")), "image/webp", quality);
+    });
+    if (blob.type !== "image/webp") throw new Error("Este navegador não oferece suporte à conversão WebP.");
+    if (blob.size <= 256 * 1024) {
+      return `data:image/webp;base64,${await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(",")[1]);
+        reader.onerror = () => reject(new Error("Não foi possível ler a imagem convertida."));
+        reader.readAsDataURL(blob);
+      })}`;
+    }
+  }
+  throw new Error("A imagem continua grande demais após a conversão.");
+}
+
+function Avatar({ src, name, className = "avatar" }) {
+  return <span className={className}>{src ? <img src={src} alt="" /> : name?.trim().slice(0, 1).toLocaleUpperCase("pt-BR") || "?"}</span>;
+}
+
 function AuthScreen({ onAuthenticated, initialError }) {
   const [registering, setRegistering] = useState(false);
   const [displayName, setDisplayName] = useState("");
+  const [nickname, setNickname] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -65,7 +124,7 @@ function AuthScreen({ onAuthenticated, initialError }) {
     try {
       const user = await api(registering ? "/auth/register" : "/auth/login", {
         method: "POST",
-        body: JSON.stringify(registering ? { displayName, email, password } : { email, password })
+        body: JSON.stringify(registering ? { displayName, nickname, email, password } : { email, password })
       });
       onAuthenticated(user);
     } catch (cause) {
@@ -78,7 +137,7 @@ function AuthScreen({ onAuthenticated, initialError }) {
   return (
     <main className="auth-page">
       <section className="auth-card">
-        <a className="brand auth-brand" href="#"><span className="brand-mark"><Icon name="music" size={23} /></span> spotfy</a>
+        <a className="brand auth-brand" href="#"><span className="brand-mark"><img src="/images/brand-icon.png" alt="" /></span> Ritmly</a>
         <span className="eyebrow">{registering ? "SUA MÚSICA COMEÇA AQUI" : "BEM-VINDA DE VOLTA"}</span>
         <h1>{registering ? "Crie sua conta" : "Entre para ouvir"}</h1>
         <p className="auth-subtitle">{registering ? "Monte sua biblioteca e encontre a trilha do seu momento." : "Acesse suas playlists e músicas favoritas."}</p>
@@ -88,6 +147,7 @@ function AuthScreen({ onAuthenticated, initialError }) {
         </div>
         <form className="auth-form" onSubmit={submit}>
           {registering && <label>Nome<input autoComplete="name" required maxLength={60} value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Como podemos te chamar?" /></label>}
+          {registering && <label>Apelido<input autoComplete="username" required minLength={3} maxLength={24} value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="Seu nome na comunidade" /></label>}
           <label>E-mail<input type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="voce@exemplo.com" /></label>
           <label>Senha<input type="password" autoComplete={registering ? "new-password" : "current-password"} required minLength={8} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Pelo menos 8 caracteres" /></label>
           {registering && <label>Confirme a senha<input type="password" autoComplete="new-password" required minLength={8} maxLength={128} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} placeholder="Digite a senha novamente" /></label>}
@@ -102,7 +162,9 @@ function AuthScreen({ onAuthenticated, initialError }) {
 
 function ProfileDialog({ user, onClose, onUpdated, onLogout, onDeleted }) {
   const [displayName, setDisplayName] = useState(user.displayName);
+  const [nickname, setNickname] = useState(user.nickname);
   const [email, setEmail] = useState(user.email);
+  const [avatar, setAvatar] = useState(user.avatar);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [message, setMessage] = useState("");
@@ -115,7 +177,7 @@ function ProfileDialog({ user, onClose, onUpdated, onLogout, onDeleted }) {
     setMessage("");
     setBusy(true);
     try {
-      const updated = await api("/me", { method: "PATCH", body: JSON.stringify({ displayName, email }) });
+      const updated = await api("/me", { method: "PATCH", body: JSON.stringify({ displayName, nickname, email, avatar }) });
       onUpdated(updated);
       setMessage("Perfil atualizado.");
     } catch (cause) {
@@ -160,7 +222,18 @@ function ProfileDialog({ user, onClose, onUpdated, onLogout, onDeleted }) {
       <section className="profile-dialog" role="dialog" aria-modal="true" aria-labelledby="profile-title">
         <div className="dialog-heading"><div><span className="eyebrow">SUA CONTA</span><h2 id="profile-title">Perfil e segurança</h2></div><button className="icon-button" aria-label="Fechar" onClick={onClose}><Icon name="close" /></button></div>
         <form className="profile-form" onSubmit={saveProfile}>
+          <div className="image-editor">
+            <Avatar src={avatar} name={displayName} className="profile-avatar-preview" />
+            <div><label className="file-button">Escolher foto<input type="file" accept="image/*" onChange={async (event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) return;
+              setError("");
+              try { setAvatar(await prepareImage(file, 320)); } catch (cause) { setError(cause.message); }
+            }} /></label>{avatar && <button className="text-button" type="button" onClick={() => setAvatar(null)}>Remover foto</button>}</div>
+          </div>
           <label>Nome<input required maxLength={60} value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
+          <label>Apelido<input required minLength={3} maxLength={24} value={nickname} onChange={(event) => setNickname(event.target.value)} /></label>
           <label>E-mail<input type="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} /></label>
           <button className="auth-submit" disabled={busy}>Salvar perfil</button>
         </form>
@@ -178,6 +251,105 @@ function ProfileDialog({ user, onClose, onUpdated, onLogout, onDeleted }) {
   );
 }
 
+function PlaylistEditor({ playlist, onClose, onSave }) {
+  const [name, setName] = useState(playlist?.name || "");
+  const [cover, setCover] = useState(playlist?.cover || null);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    setError("");
+    setSaving(true);
+    try {
+      await onSave({ name, cover });
+    } catch (cause) {
+      setError(cause.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="profile-dialog playlist-editor" role="dialog" aria-modal="true" aria-labelledby="playlist-editor-title">
+        <div className="dialog-heading"><div><span className="eyebrow">SUA COLEÇÃO</span><h2 id="playlist-editor-title">{playlist ? "Editar playlist" : "Criar playlist"}</h2></div><button className="icon-button" aria-label="Fechar" onClick={onClose}><Icon name="close" /></button></div>
+        <form className="profile-form" onSubmit={submit}>
+          <div className="image-editor">
+            <span className="playlist-cover-preview">{cover ? <img src={cover} alt="" /> : <Icon name="music" size={30} />}</span>
+            <div><label className="file-button">Escolher capa<input type="file" accept="image/*" onChange={async (event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) return;
+              setError("");
+              try { setCover(await prepareImage(file)); } catch (cause) { setError(cause.message); }
+            }} /></label>{cover && <button className="text-button" type="button" onClick={() => setCover(null)}>Remover capa</button>}</div>
+          </div>
+          <label>Nome da playlist<input autoFocus required maxLength={60} value={name} onChange={(event) => setName(event.target.value)} placeholder="Ex.: Sons para relaxar" /></label>
+          {error && <div className="auth-error" role="alert">{error}</div>}
+          <button className="auth-submit" disabled={saving}>{saving ? "Salvando…" : playlist ? "Salvar alterações" : "Criar playlist"}</button>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+const searchCategories = [
+  ["all", "Tudo"],
+  ["tracks", "Músicas"],
+  ["artists", "Cantores"],
+  ["albums", "Álbuns"],
+  ["accounts", "Contas"],
+  ["playlists", "Playlists"]
+];
+
+function DiscoveryResults({ results, category, onArtist, onAlbum, onAccount, onPlaylist }) {
+  const groups = [
+    { key: "artists", title: "Cantores", items: results?.artists || [] },
+    { key: "albums", title: "Álbuns", items: results?.albums || [] },
+    { key: "accounts", title: "Contas", items: results?.accounts || [] },
+    { key: "playlists", title: "Playlists", items: results?.playlists || [] }
+  ].filter((group) => (category === "all" || category === group.key) && group.items.length);
+
+  if (category === "tracks") return null;
+  if (!groups.length) {
+    return category === "all" ? null : <div className="empty-state"><span className="empty-icon"><Icon name="search" /></span><strong>Nenhum resultado encontrado</strong><p>Tente outro nome, cantor, álbum ou playlist.</p></div>;
+  }
+
+  return <div className="discovery-groups">{groups.map((group) => (
+    <section className="discovery-group" key={group.key}>
+      <h3>{group.title}</h3>
+      <div className="discovery-grid">
+        {group.items.map((item) => {
+          if (group.key === "accounts") {
+            return <button className="discovery-card account-card" key={item.id} onClick={() => onAccount(item)}>
+              <Avatar src={item.avatar} name={item.displayName} className="discovery-avatar" />
+              <strong>{item.displayName}</strong><small>@{item.nickname}</small>
+            </button>;
+          }
+          const isPlaylist = group.key === "playlists";
+          const name = item.name;
+          const subtitle = group.key === "artists"
+            ? `${item.trackCount} músicas`
+            : group.key === "albums"
+              ? item.artist
+              : `@${item.owner.nickname} · ${item.trackCount} músicas`;
+          const cover = isPlaylist ? item.cover : null;
+          const click = group.key === "artists" ? () => onArtist(item)
+            : group.key === "albums" ? () => onAlbum(item)
+              : () => onPlaylist(item);
+          return <button className="discovery-card" key={item.id || `${group.key}-${item.name}-${item.artist || ""}`} onClick={click}>
+            <span className={`discovery-art ${group.key === "artists" ? "artist-art" : ""}`} style={cover ? { backgroundImage: `url("${cover}")` } : { background: item.artwork || "linear-gradient(135deg,#087bff,#16c8e8)" }}>
+              {!cover && <Icon name={group.key === "artists" ? "music" : "library"} size={24} />}
+            </span>
+            <strong>{name}</strong><small>{subtitle}</small>
+          </button>;
+        })}
+      </div>
+    </section>
+  ))}</div>;
+}
+
 function App() {
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -187,11 +359,20 @@ function App() {
   const [tracks, setTracks] = useState([]);
   const [playlists, setPlaylists] = useState([]);
   const [favorites, setFavorites] = useState([]);
+  const [searchResults, setSearchResults] = useState(null);
+  const [searchLoading, setSearchLoading] = useState(false);
   const [current, setCurrent] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [repeatEnabled, setRepeatEnabled] = useState(false);
   const [activeView, setActiveView] = useState("home");
   const [selectedPlaylist, setSelectedPlaylist] = useState(null);
+  const [selectedAccount, setSelectedAccount] = useState(null);
+  const [searchCategory, setSearchCategory] = useState("all");
+  const [playlistEditor, setPlaylistEditor] = useState(null);
+  const [navigation, setNavigation] = useState({
+    entries: [{ view: "home", search: "", playlistId: null, accountId: null, category: "all" }],
+    index: 0
+  });
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [duration, setDuration] = useState(0);
@@ -200,6 +381,95 @@ function App() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const audioRef = useRef(null);
+
+  function navigateTo(view, nextSearch = "", playlist = null, category = "all", account = null) {
+    const entry = {
+      view,
+      search: nextSearch,
+      playlistId: playlist?.id || null,
+      accountId: account?.id || null,
+      category
+    };
+    setNavigation((current) => {
+      const currentEntry = current.entries[current.index];
+      if (currentEntry.view === entry.view &&
+          currentEntry.search === entry.search &&
+          currentEntry.playlistId === entry.playlistId &&
+          currentEntry.accountId === entry.accountId &&
+          currentEntry.category === entry.category) {
+        return current;
+      }
+      const entries = current.entries.slice(0, current.index + 1);
+      entries.push(entry);
+      return { entries, index: entries.length - 1 };
+    });
+    setActiveView(view);
+    setSearch(nextSearch);
+    setQuery(nextSearch);
+    setSelectedPlaylist(playlist);
+    setSelectedAccount(account);
+    setSearchCategory(category);
+  }
+
+  async function navigateHistory(direction) {
+    let index = navigation.index + direction;
+    while (index >= 0 && index < navigation.entries.length) {
+      const entry = navigation.entries[index];
+      let playlist = entry.playlistId
+        ? playlists.find((item) => item.id === entry.playlistId)
+        : null;
+      let account = entry.accountId && String(selectedAccount?.id) === String(entry.accountId)
+        ? selectedAccount
+        : null;
+      try {
+        if (entry.view === "playlist" && !playlist && String(selectedPlaylist?.id) === String(entry.playlistId)) {
+          playlist = selectedPlaylist;
+        }
+        if (entry.view === "playlist" && !playlist) {
+          playlist = await api(`/playlists/${entry.playlistId}`);
+        }
+        if (entry.view === "account" && !account) {
+          account = await api(`/accounts/${entry.accountId}`);
+        }
+      } catch (cause) {
+        if (cause.status === 404) {
+          index += direction;
+          continue;
+        }
+        setError(cause.message);
+        return;
+      }
+      setNavigation((current) => ({ ...current, index }));
+      setActiveView(entry.view);
+      setSearch(entry.search);
+      setQuery(entry.search);
+      setSelectedPlaylist(playlist);
+      setSelectedAccount(account);
+      setSearchCategory(entry.category || "all");
+      return;
+    }
+  }
+
+  function resetAccountState() {
+    setTracks([]);
+    setPlaylists([]);
+    setFavorites([]);
+    setSearchResults(null);
+    setCurrent(null);
+    setIsPlaying(false);
+    setSelectedPlaylist(null);
+    setSelectedAccount(null);
+    setPlaylistEditor(null);
+    setActiveView("home");
+    setSearchCategory("all");
+    setSearch("");
+    setQuery("");
+    setNavigation({ entries: [{ view: "home", search: "", playlistId: null, accountId: null, category: "all" }], index: 0 });
+    setDuration(0);
+    setTime(0);
+    setError("");
+    setLoading(true);
+  }
 
   useEffect(() => {
     api("/me")
@@ -210,38 +480,77 @@ function App() {
       .finally(() => setAuthLoading(false));
   }, []);
 
-  async function refresh() {
-    const [trackData, playlistData, favoriteData] = await Promise.all([
-      api(`/tracks${search ? `?search=${encodeURIComponent(search)}` : ""}`),
-      api("/playlists"),
-      api("/favorites")
-    ]);
-    setTracks(trackData);
-    setPlaylists(playlistData);
-    setFavorites(favoriteData);
-    if (selectedPlaylist) {
-      setSelectedPlaylist(playlistData.find((playlist) => playlist.id === selectedPlaylist.id) || null);
-    }
-  }
-
   useEffect(() => {
     if (!user) return;
-    refresh()
-      .catch((cause) => setError(cause.message))
-      .finally(() => setLoading(false));
+    let active = true;
+    setLoading(true);
+    Promise.all([
+      api("/tracks"),
+      api("/playlists"),
+      api("/favorites")
+    ])
+      .then(([trackData, playlistData, favoriteData]) => {
+        if (!active) return;
+        setTracks(trackData);
+        setPlaylists(playlistData);
+        setFavorites(favoriteData);
+        setSelectedPlaylist((current) => current
+          ? playlistData.find((playlist) => playlist.id === current.id) || null
+          : null);
+      })
+      .catch((cause) => {
+        if (active) setError(cause.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  useEffect(() => {
+    if (!user || !search) {
+      setSearchResults(null);
+      setSearchLoading(false);
+      return;
+    }
+    let active = true;
+    setSearchResults(null);
+    setSearchLoading(true);
+    api(`/search?q=${encodeURIComponent(search)}`)
+      .then((results) => {
+        if (active) setSearchResults(results);
+      })
+      .catch((cause) => {
+        if (active) setError(cause.message);
+      })
+      .finally(() => {
+        if (active) setSearchLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [search, user]);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !current) return;
+    let active = true;
     audio.src = current.audioUrl;
     audio.volume = volume;
     audio.play()
-      .then(() => setIsPlaying(true))
+      .then(() => {
+        if (active) setIsPlaying(true);
+      })
       .catch(() => {
+        if (!active) return;
         setIsPlaying(false);
         setError("Não foi possível reproduzir a amostra de áudio. Tente outra música.");
       });
+    return () => {
+      active = false;
+    };
   }, [current]);
 
   useEffect(() => {
@@ -253,14 +562,17 @@ function App() {
   const visibleTracks = useMemo(() => {
     if (activeView === "favorites") return favorites;
     if (activeView === "playlist" && selectedPlaylist) return selectedPlaylist.tracks;
+    if (activeView === "search") return searchResults?.tracks || [];
     return tracks;
-  }, [activeView, favorites, selectedPlaylist, tracks]);
+  }, [activeView, favorites, searchResults, selectedPlaylist, tracks]);
 
   const title = activeView === "favorites"
     ? "Músicas curtidas"
     : activeView === "playlist" && selectedPlaylist
       ? selectedPlaylist.name
-      : search ? `Resultados para “${search}”` : "Boa música, bons momentos";
+      : activeView === "search"
+        ? `Resultados para “${search}”`
+        : search ? `Resultados para “${search}”` : "Boa música, bons momentos";
 
   async function toggleFavorite(track) {
     const liked = favorites.some((item) => item.id === track.id);
@@ -273,14 +585,39 @@ function App() {
   }
 
   async function createPlaylist() {
-    const name = window.prompt("Qual será o nome da playlist?");
-    if (!name?.trim()) return;
+    setPlaylistEditor({ playlist: null });
+    setMobileLibraryOpen(false);
+  }
+
+  async function savePlaylist({ name, cover }) {
+    const editing = playlistEditor?.playlist;
+    const updated = await api(editing ? `/playlists/${editing.id}` : "/playlists", {
+      method: editing ? "PATCH" : "POST",
+      body: JSON.stringify({ name, cover })
+    });
+    if (editing) {
+      setPlaylists((items) => items.map((item) => item.id === updated.id ? updated : item));
+      if (selectedPlaylist?.id === updated.id) setSelectedPlaylist(updated);
+    } else {
+      setPlaylists((items) => [updated, ...items]);
+      navigateTo("playlist", "", updated);
+    }
+    setPlaylistEditor(null);
+  }
+
+  async function openPlaylist(playlist) {
     try {
-      const playlist = await api("/playlists", { method: "POST", body: JSON.stringify({ name }) });
-      setPlaylists((currentPlaylists) => [playlist, ...currentPlaylists]);
-      setSelectedPlaylist(playlist);
-      setActiveView("playlist");
-      setMobileLibraryOpen(false);
+      const fullPlaylist = Array.isArray(playlist.tracks) ? playlist : await api(`/playlists/${playlist.id}`);
+      navigateTo("playlist", "", fullPlaylist);
+    } catch (cause) {
+      setError(cause.message);
+    }
+  }
+
+  async function openAccount(account) {
+    try {
+      const profile = Array.isArray(account.playlists) ? account : await api(`/accounts/${account.id}`);
+      navigateTo("account", search, null, searchCategory, profile);
     } catch (cause) {
       setError(cause.message);
     }
@@ -309,8 +646,7 @@ function App() {
       await api(`/playlists/${playlist.id}`, { method: "DELETE" });
       setPlaylists((items) => items.filter((item) => item.id !== playlist.id));
       if (selectedPlaylist?.id === playlist.id) {
-        setSelectedPlaylist(null);
-        setActiveView("home");
+        navigateTo("home");
       }
     } catch (cause) {
       setError(cause.message);
@@ -318,15 +654,7 @@ function App() {
   }
 
   async function renamePlaylist(playlist) {
-    const name = window.prompt("Novo nome da playlist:", playlist.name);
-    if (!name?.trim() || name.trim() === playlist.name) return;
-    try {
-      const updated = await api(`/playlists/${playlist.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
-      setPlaylists((items) => items.map((item) => item.id === updated.id ? updated : item));
-      if (selectedPlaylist?.id === updated.id) setSelectedPlaylist(updated);
-    } catch (cause) {
-      setError(cause.message);
-    }
+    setPlaylistEditor({ playlist });
   }
 
   async function removeFromPlaylist(track) {
@@ -380,33 +708,38 @@ function App() {
 
   function submitSearch(event) {
     event.preventDefault();
-    setActiveView("home");
-    setSelectedPlaylist(null);
-    setSearch(query.trim());
+    navigateTo("search", query.trim(), null, searchCategory);
   }
 
   const inPlaylist = activeView === "playlist" && selectedPlaylist;
+  const canEditPlaylist = inPlaylist && String(selectedPlaylist.ownerId) === String(user.id);
   const likedIds = new Set(favorites.map((track) => track.id));
+  const hasOtherSearchResults = ["artists", "albums", "accounts", "playlists"]
+    .some((category) => searchResults?.[category]?.length);
 
   if (authLoading) {
     return <main className="auth-page"><div className="auth-loading">Carregando sua conta…</div></main>;
   }
   if (!user) {
-    return <AuthScreen initialError={authError} onAuthenticated={(authenticatedUser) => { setUser(authenticatedUser); setLoading(true); setError(""); setAuthError(""); }} />;
+    return <AuthScreen initialError={authError} onAuthenticated={(authenticatedUser) => {
+      resetAccountState();
+      setUser(authenticatedUser);
+      setAuthError("");
+    }} />;
   }
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setActiveView("home"); setSearch(""); setSelectedPlaylist(null); }}>
-          <span className="brand-mark"><Icon name="music" size={23} /></span> spotfy
+        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigateTo("home"); }}>
+          <span className="brand-mark"><img src="/images/brand-icon.png" alt="" /></span> Ritmly
         </a>
         <nav className="primary-nav" aria-label="Navegação principal">
-          <button className={activeView === "home" ? "nav-link active" : "nav-link"} onClick={() => { setActiveView("home"); setSelectedPlaylist(null); setSearch(""); setQuery(""); }}>
+          <button className={activeView === "home" ? "nav-link active" : "nav-link"} onClick={() => navigateTo("home")}>
             <Icon name="home" /> Início
           </button>
-          <button className="nav-link" onClick={() => document.getElementById("search-input")?.focus()}>
-            <Icon name="search" /> Buscar
+          <button className={activeView === "search" ? "nav-link active" : "nav-link"} onClick={() => navigateTo("search", search)}>
+            <Icon name="search" /> Pesquisar
           </button>
           <button className={`nav-link mobile-library-toggle ${mobileLibraryOpen ? "active" : ""}`} aria-expanded={mobileLibraryOpen} onClick={() => setMobileLibraryOpen((open) => !open)}>
             <Icon name="library" /> Biblioteca
@@ -415,18 +748,18 @@ function App() {
 
         <section className="library">
           <div className="library-heading">
-            <button className="nav-link library-title" onClick={() => setActiveView("home")}><Icon name="library" /> Sua biblioteca</button>
+            <button className="nav-link library-title" onClick={() => navigateTo("home")}><Icon name="library" /> Sua biblioteca</button>
             <button className="icon-button" aria-label="Criar playlist" title="Criar playlist" onClick={createPlaylist}><Icon name="plus" /></button>
           </div>
-          <button className={activeView === "favorites" ? "library-item selected" : "library-item"} onClick={() => { setActiveView("favorites"); setSelectedPlaylist(null); }}>
+          <button className={activeView === "favorites" ? "library-item selected" : "library-item"} onClick={() => navigateTo("favorites")}>
             <span className="favorite-cover"><Icon name="heart" size={18} /></span>
             <span><strong>Músicas curtidas</strong><small>{favorites.length} músicas</small></span>
           </button>
           <div className="playlist-list">
             {playlists.map((playlist) => (
               <div className={selectedPlaylist?.id === playlist.id ? "playlist-entry selected" : "playlist-entry"} key={playlist.id}>
-                <button className="playlist-link" onClick={() => { setSelectedPlaylist(playlist); setActiveView("playlist"); }}>
-                  <span className="playlist-dot"><Icon name="music" size={16} /></span>
+                <button className="playlist-link" onClick={() => navigateTo("playlist", "", playlist)}>
+                  <span className="playlist-dot">{playlist.cover ? <img src={playlist.cover} alt="" /> : <Icon name="music" size={16} />}</span>
                   <span className="playlist-name">{playlist.name}</span>
                 </button>
                 <button className="delete-playlist" type="button" title="Excluir playlist" aria-label={`Excluir ${playlist.name}`} onClick={() => deletePlaylist(playlist)}><Icon name="trash" size={15} /></button>
@@ -440,12 +773,12 @@ function App() {
       {mobileLibraryOpen && <div className="mobile-library-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setMobileLibraryOpen(false); }}>
         <section className="mobile-library-panel" aria-label="Sua biblioteca">
           <div className="mobile-library-heading"><h2>Sua biblioteca</h2><div><button className="icon-button" aria-label="Criar playlist" onClick={createPlaylist}><Icon name="plus" /></button><button className="icon-button" aria-label="Fechar biblioteca" onClick={() => setMobileLibraryOpen(false)}><Icon name="close" /></button></div></div>
-          <button className="mobile-library-item" onClick={() => { setActiveView("favorites"); setSelectedPlaylist(null); setMobileLibraryOpen(false); }}>
+          <button className="mobile-library-item" onClick={() => { navigateTo("favorites"); setMobileLibraryOpen(false); }}>
             <span className="favorite-cover"><Icon name="heart" size={18} /></span><span><strong>Músicas curtidas</strong><small>{favorites.length} músicas</small></span>
           </button>
           <div className="mobile-playlist-list">
-            {playlists.map((playlist) => <button key={playlist.id} className="mobile-library-item" onClick={() => { setSelectedPlaylist(playlist); setActiveView("playlist"); setMobileLibraryOpen(false); }}>
-              <span className="playlist-dot"><Icon name="music" size={16} /></span><span><strong>{playlist.name}</strong><small>{playlist.tracks.length} músicas</small></span>
+            {playlists.map((playlist) => <button key={playlist.id} className="mobile-library-item" onClick={() => { navigateTo("playlist", "", playlist); setMobileLibraryOpen(false); }}>
+              <span className="playlist-dot">{playlist.cover ? <img src={playlist.cover} alt="" /> : <Icon name="music" size={16} />}</span><span><strong>{playlist.name}</strong><small>{playlist.tracks.length} músicas</small></span>
             </button>)}
           </div>
         </section>
@@ -453,33 +786,52 @@ function App() {
 
       <main className="main-panel">
         <header className="topbar">
-          <div className="history-buttons"><button aria-label="Voltar" onClick={() => setActiveView("home")}>‹</button><button aria-label="Avançar" onClick={() => setActiveView("home")}>›</button></div>
+          <div className="history-buttons">
+            <button aria-label="Voltar" disabled={navigation.index === 0} onClick={() => navigateHistory(-1)}>‹</button>
+            <button aria-label="Avançar" disabled={navigation.index === navigation.entries.length - 1} onClick={() => navigateHistory(1)}>›</button>
+          </div>
           <form className="search-box" onSubmit={submitSearch}>
             <Icon name="search" size={19} />
-            <input id="search-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="O que você quer ouvir?" aria-label="Buscar músicas, artistas ou álbuns" />
-            {query && <button className="clear-search" type="button" aria-label="Limpar busca" onClick={() => { setQuery(""); setSearch(""); }}>×</button>}
+            <input id="search-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Músicas, cantores, álbuns, contas…" aria-label="Buscar músicas, cantores, álbuns, contas ou playlists" />
+            {query && <button className="clear-search" type="button" aria-label="Limpar busca" onClick={() => navigateTo("search", "", null, searchCategory)}>×</button>}
           </form>
-          <button className="profile-chip" onClick={() => setProfileOpen(true)} aria-label="Abrir perfil e segurança"><span>{user.displayName.slice(0, 1).toLocaleUpperCase("pt-BR")}</span> {user.displayName}</button>
+          <button className="profile-chip" onClick={() => setProfileOpen(true)} aria-label="Abrir perfil e segurança"><Avatar src={user.avatar} name={user.displayName} className="profile-avatar" /><span className="profile-nickname">@{user.nickname}</span></button>
         </header>
 
         <div className="content-scroll">
           {error && <div className="error-banner" role="alert">{error}<button aria-label="Fechar mensagem" onClick={() => setError("")}><Icon name="close" size={17} /></button></div>}
+          {activeView === "search" && <>
+            <div className="search-page-heading"><span className="eyebrow">DESCUBRA NO RITMLY</span><h1>Pesquisar</h1></div>
+            <div className="search-tabs" role="tablist" aria-label="Categorias de pesquisa">
+              {searchCategories.map(([category, label]) => <button key={category} role="tab" aria-selected={searchCategory === category} className={searchCategory === category ? "selected" : ""} onClick={() => navigateTo("search", search, null, category)}>{label}</button>)}
+            </div>
+            {!search && <div className="empty-state"><span className="empty-icon"><Icon name="search" /></span><strong>Busque seu próximo som</strong><p>Encontre músicas, cantores, álbuns, contas e playlists.</p></div>}
+            {search && searchLoading && !["all", "tracks"].includes(searchCategory) && <div className="empty-state">Pesquisando…</div>}
+          </>}
           {!search && activeView === "home" && (
             <section className="hero">
               <div className="hero-copy"><span className="eyebrow">SEU SOM, DO SEU JEITO</span><h1>Encontre a trilha<br />do seu momento.</h1><p>Explore novos sons e crie playlists com a sua cara.</p><button className="hero-button" onClick={() => document.getElementById("track-list")?.scrollIntoView({ behavior: "smooth" })}><Icon name="play" size={17} /> Explorar músicas</button></div>
-              <div className="hero-art" aria-hidden="true"><div className="hero-disc"><span></span></div><div className="hero-orbit"></div><div className="hero-note">♫</div></div>
-              <div className="hero-glow"></div>
             </section>
           )}
 
-          <section className="music-section" id="track-list">
+          {activeView === "account" && selectedAccount && <section className="public-account">
+            <div className="public-account-heading"><Avatar src={selectedAccount.avatar} name={selectedAccount.displayName} className="public-account-avatar" /><div><span className="eyebrow">CONTA PÚBLICA</span><h1>{selectedAccount.displayName}</h1><p>@{selectedAccount.nickname}</p></div></div>
+            <div className="section-heading"><div><span className="eyebrow">COLEÇÃO PÚBLICA</span><h2>Playlists de @{selectedAccount.nickname}</h2></div></div>
+            <DiscoveryResults results={{ playlists: selectedAccount.playlists }} category="playlists" onPlaylist={openPlaylist} />
+          </section>}
+
+          {activeView === "search" && search && !searchLoading && searchResults &&
+            <DiscoveryResults results={searchResults} category={searchCategory} onArtist={(artist) => navigateTo("search", artist.name, null, "tracks")} onAlbum={(album) => navigateTo("search", album.name, null, "tracks")} onAccount={openAccount} onPlaylist={openPlaylist} />}
+
+          {(activeView !== "search" || (Boolean(search) && (searchCategory === "all" || searchCategory === "tracks"))) && activeView !== "account" && <section className="music-section" id="track-list">
             <div className="section-heading">
               <div><span className="eyebrow">{inPlaylist ? "SUA COLEÇÃO" : activeView === "favorites" ? "SUA COLEÇÃO" : "FEITO PARA VOCÊ"}</span><h2>{title}</h2></div>
-              {inPlaylist && <div className="playlist-actions"><button className="outline-button" onClick={() => renamePlaylist(selectedPlaylist)}>Renomear</button><button className="outline-button" onClick={() => deletePlaylist(selectedPlaylist)}><Icon name="trash" size={16} /> Excluir</button></div>}
+              {inPlaylist && <div className="playlist-actions">{canEditPlaylist ? <><button className="outline-button" onClick={() => renamePlaylist(selectedPlaylist)}>Editar</button><button className="outline-button" onClick={() => deletePlaylist(selectedPlaylist)}><Icon name="trash" size={16} /> Excluir</button></> : <span className="public-playlist-owner">Por @{selectedPlaylist.owner.nickname}</span>}</div>}
             </div>
 
-            {loading ? <div className="empty-state">Carregando seu som…</div> : visibleTracks.length === 0 ? (
-              <div className="empty-state"><span className="empty-icon"><Icon name={activeView === "favorites" ? "heart" : "music"} size={24} /></span><strong>{activeView === "favorites" ? "Suas favoritas aparecem aqui" : inPlaylist ? "Playlist ainda vazia" : "Nenhuma música encontrada"}</strong><p>{activeView === "favorites" ? "Toque no coração de uma música para salvá-la." : inPlaylist ? "Adicione músicas usando o menu de cada faixa." : "Tente buscar por outro título ou artista."}</p></div>
+            {activeView === "playlist" && selectedPlaylist.cover && <img className="playlist-view-cover" src={selectedPlaylist.cover} alt={`Capa da playlist ${selectedPlaylist.name}`} />}
+            {(activeView === "search" ? searchLoading : loading) ? <div className="empty-state">{activeView === "search" ? "Pesquisando…" : "Carregando seu som…"}</div> : visibleTracks.length === 0 ? (
+              activeView === "search" && searchCategory === "all" && hasOtherSearchResults ? null : <div className="empty-state"><span className="empty-icon"><Icon name={activeView === "favorites" ? "heart" : activeView === "search" ? "search" : "music"} size={24} /></span><strong>{activeView === "favorites" ? "Suas favoritas aparecem aqui" : inPlaylist ? "Playlist ainda vazia" : activeView === "search" && searchCategory === "all" ? "Nenhum resultado encontrado" : "Nenhuma música encontrada"}</strong><p>{activeView === "favorites" ? "Toque no coração de uma música para salvá-la." : inPlaylist ? "Adicione músicas usando o menu de cada faixa." : "Tente buscar por outro título ou artista."}</p></div>
             ) : (
               <>
                 <div className="track-table-head"><span>#</span><span>TÍTULO</span><span>ÁLBUM</span><span>GÊNERO</span><span><Icon name="music" size={15} /></span><span></span></div>
@@ -491,15 +843,15 @@ function App() {
                       <span className="album-cell">{track.album}</span>
                       <span className="genre-pill">{track.genre}</span>
                       <button className={likedIds.has(track.id) ? "like-button liked" : "like-button"} aria-label={likedIds.has(track.id) ? "Remover das favoritas" : "Curtir música"} onClick={() => toggleFavorite(track)}><Icon name="heart" size={17} /></button>
-                      <div className="row-actions"><span>{formatTime(track.duration)}</span><button aria-label={`Adicionar ${track.title} a uma playlist`} title="Adicionar à playlist" onClick={() => addToPlaylist(track)}><Icon name="plus" size={18} /></button>{inPlaylist && <button aria-label={`Remover ${track.title} da playlist`} title="Remover da playlist" onClick={() => removeFromPlaylist(track)}><Icon name="close" size={17} /></button>}</div>
+                      <div className="row-actions"><span>{formatTime(track.duration)}</span><button aria-label={`Adicionar ${track.title} a uma playlist`} title="Adicionar à playlist" onClick={() => addToPlaylist(track)}><Icon name="plus" size={18} /></button>{canEditPlaylist && <button aria-label={`Remover ${track.title} da playlist`} title="Remover da playlist" onClick={() => removeFromPlaylist(track)}><Icon name="close" size={17} /></button>}</div>
                     </div>
                   ))}
                 </div>
               </>
             )}
-          </section>
+          </section>}
 
-          {activeView === "home" && !search && <section className="tip-card"><div className="tip-icon"><Icon name="heart" size={19} /></div><div><strong>Salve o que você ama</strong><p>Curta uma música para encontrá-la rapidinho na sua biblioteca.</p></div><button onClick={() => setActiveView("favorites")}>Ver favoritas <span>→</span></button></section>}
+          {activeView === "home" && !search && <section className="tip-card"><div className="tip-icon"><Icon name="heart" size={19} /></div><div><strong>Salve o que você ama</strong><p>Curta uma música para encontrá-la rapidinho na sua biblioteca.</p></div><button onClick={() => navigateTo("favorites")}>Ver favoritas <span>→</span></button></section>}
           <footer className="content-footer">Amostras de áudio para demonstração · Feito para ouvir do seu jeito</footer>
         </div>
       </main>
@@ -526,19 +878,18 @@ function App() {
           await api("/auth/logout", { method: "POST" });
           setProfileOpen(false);
           audioRef.current?.pause();
+          resetAccountState();
           setUser(null);
-          setCurrent(null);
-          setIsPlaying(false);
         } catch (cause) {
           setError(cause.message);
         }
       }} onDeleted={() => {
         setProfileOpen(false);
         audioRef.current?.pause();
+        resetAccountState();
         setUser(null);
-        setCurrent(null);
-        setIsPlaying(false);
       }} />}
+      {playlistEditor && <PlaylistEditor playlist={playlistEditor.playlist} onClose={() => setPlaylistEditor(null)} onSave={savePlaylist} />}
     </div>
   );
 }

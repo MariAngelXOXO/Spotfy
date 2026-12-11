@@ -1,6 +1,30 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { createApp } = require("../src/server");
+const { createStore } = require("../src/store");
+
+test("limits public key retrieval to local development databases", () => {
+  const previousAllow = process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL;
+  const previousEnvironment = process.env.NODE_ENV;
+  process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL = "true";
+  try {
+    process.env.NODE_ENV = "development";
+    assert.throws(
+      () => createStore({ host: "db.example.com" }),
+      /só pode ser usada em desenvolvimento com MySQL local/
+    );
+    process.env.NODE_ENV = "production";
+    assert.throws(
+      () => createStore({ host: "localhost" }),
+      /só pode ser usada em desenvolvimento com MySQL local/
+    );
+  } finally {
+    if (previousAllow === undefined) delete process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL;
+    else process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL = previousAllow;
+    if (previousEnvironment === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousEnvironment;
+  }
+});
 
 function createMemoryStore() {
   const tracks = [
@@ -19,22 +43,34 @@ function createMemoryStore() {
     return safe;
   }
 
-  function getPlaylist(userId, id) {
+  function getPlaylist(id) {
     const playlist = playlists.get(id);
-    if (!playlist || playlist.userId !== userId) return null;
+    if (!playlist) return null;
+    const owner = users.get(playlist.userId);
     return {
       id: playlist.id,
+      ownerId: playlist.userId,
+      owner: { id: owner.id, nickname: owner.nickname, displayName: owner.displayName },
       name: playlist.name,
+      cover: playlist.cover,
       tracks: playlist.trackIds.map((trackId) => tracks.find((track) => track.id === trackId)).filter(Boolean)
     };
   }
 
+  function getOwnedPlaylist(userId, id) {
+    const playlist = getPlaylist(id);
+    return playlist && playlist.ownerId === Number(userId) ? playlist : null;
+  }
+
   return {
-    async createUser({ displayName, email, passwordHash }) {
+    async createUser({ displayName, nickname, email, passwordHash }) {
       if ([...users.values()].some((user) => user.email === email)) {
         throw Object.assign(new Error("Já existe uma conta com este e-mail."), { status: 409 });
       }
-      const user = { id: nextUserId++, displayName, email, passwordHash };
+      if ([...users.values()].some((user) => user.nickname === nickname)) {
+        throw Object.assign(new Error("Já existe uma conta com este apelido."), { status: 409 });
+      }
+      const user = { id: nextUserId++, displayName, nickname, email, avatar: null, passwordHash };
       users.set(user.id, user);
       return safeUser(user);
     },
@@ -47,8 +83,8 @@ function createMemoryStore() {
     async updateUser(id, profile) {
       const user = users.get(Number(id));
       if (!user) return null;
-      if ([...users.values()].some((other) => other.id !== user.id && other.email === profile.email)) {
-        throw Object.assign(new Error("Este e-mail já está sendo usado por outra conta."), { status: 409 });
+      if ([...users.values()].some((other) => other.id !== user.id && (other.email === profile.email || other.nickname === profile.nickname))) {
+        throw Object.assign(new Error("Este e-mail ou apelido já está sendo usado por outra conta."), { status: 409 });
       }
       Object.assign(user, profile);
       return safeUser(user);
@@ -80,6 +116,37 @@ function createMemoryStore() {
       const query = search.toLocaleLowerCase("pt-BR");
       return tracks.filter((track) => Object.values(track).some((value) => String(value).toLocaleLowerCase("pt-BR").includes(query)));
     },
+    async search(searchTerm) {
+      const query = searchTerm.replace(/^@/, "").toLocaleLowerCase("pt-BR");
+      const matches = (value) => String(value || "").toLocaleLowerCase("pt-BR").includes(query);
+      const artistMap = new Map();
+      const albumMap = new Map();
+      for (const track of tracks) {
+        if (matches(track.artist)) artistMap.set(track.artist, { name: track.artist, artwork: track.artwork, trackCount: (artistMap.get(track.artist)?.trackCount || 0) + 1 });
+        if (matches(track.album)) {
+          const key = `${track.album}:${track.artist}`;
+          albumMap.set(key, { name: track.album, artist: track.artist, artwork: track.artwork, trackCount: (albumMap.get(key)?.trackCount || 0) + 1 });
+        }
+      }
+      return {
+        tracks: tracks.filter((track) => matches(track.title) || matches(track.artist) || matches(track.album)),
+        artists: [...artistMap.values()],
+        albums: [...albumMap.values()],
+        accounts: [...users.values()].filter((user) => matches(user.nickname) || matches(user.displayName))
+          .map(({ id, nickname, displayName, avatar }) => ({ id, nickname, displayName, avatar })),
+        playlists: [...playlists.values()].filter((playlist) => matches(playlist.name) || matches(users.get(playlist.userId)?.nickname))
+          .map((playlist) => {
+            const owner = users.get(playlist.userId);
+            return { id: playlist.id, name: playlist.name, cover: playlist.cover, trackCount: playlist.trackIds.length, owner: { id: owner.id, nickname: owner.nickname, displayName: owner.displayName } };
+          })
+      };
+    },
+    async getPublicAccount(id) {
+      const user = safeUser(users.get(Number(id)));
+      if (!user) return null;
+      const { email, ...profile } = user;
+      return { ...profile, playlists: await this.getPlaylists(id) };
+    },
     async getFavorites(userId) {
       return [...(favorites.get(Number(userId)) || [])].map((id) => tracks.find((track) => track.id === id)).filter(Boolean);
     },
@@ -95,17 +162,21 @@ function createMemoryStore() {
     },
     async getPlaylists(userId) {
       return [...playlists.values()].filter((playlist) => playlist.userId === Number(userId))
-        .map((playlist) => getPlaylist(Number(userId), playlist.id));
+        .map((playlist) => getPlaylist(playlist.id));
     },
-    async createPlaylist(userId, id, name) {
-      playlists.set(id, { id, userId: Number(userId), name, trackIds: [] });
-      return getPlaylist(Number(userId), id);
+    async getPlaylist(id) {
+      return getPlaylist(id);
     },
-    async updatePlaylist(userId, id, name) {
+    async createPlaylist(userId, id, name, cover) {
+      playlists.set(id, { id, userId: Number(userId), name, cover, trackIds: [] });
+      return getPlaylist(id);
+    },
+    async updatePlaylist(userId, id, name, cover) {
       const playlist = playlists.get(id);
       if (!playlist || playlist.userId !== Number(userId)) return null;
       playlist.name = name;
-      return getPlaylist(Number(userId), id);
+      if (cover !== undefined) playlist.cover = cover;
+      return getPlaylist(id);
     },
     async deletePlaylist(userId, id) {
       const playlist = playlists.get(id);
@@ -116,7 +187,7 @@ function createMemoryStore() {
       if (!playlist || playlist.userId !== Number(userId)) return { error: "playlist" };
       if (!tracks.some((track) => track.id === trackId)) return { error: "track" };
       if (!playlist.trackIds.includes(trackId)) playlist.trackIds.push(trackId);
-      return { playlist: getPlaylist(Number(userId), playlistId) };
+      return { playlist: getPlaylist(playlistId) };
     },
     async removeTrackFromPlaylist(userId, playlistId, trackId) {
       const playlist = playlists.get(playlistId);
@@ -143,10 +214,14 @@ test("Express API protects user data and scopes playlists and favorites by accou
     method: "POST",
     body: json({ displayName: " ", email: "bad-email", password: "short" })
   })).status, 400);
+  assert.equal((await request("/api/auth/register", {
+    method: "POST",
+    body: json({ displayName: "Marina", nickname: "x", email: "marina@example.com", password: "senha-segura-123" })
+  })).status, 400);
 
   const registration = await request("/api/auth/register", {
     method: "POST",
-    body: json({ displayName: "Marina", email: "marina@example.com", password: "senha-segura-123" })
+    body: json({ displayName: "Marina", nickname: "marina", email: "marina@example.com", password: "senha-segura-123" })
   });
   assert.equal(registration.status, 201);
   const sessionCookie = registration.headers.get("set-cookie").split(";")[0];
@@ -159,41 +234,72 @@ test("Express API protects user data and scopes playlists and favorites by accou
   const search = await authenticated("/api/tracks?search=mar%C3%A9");
   assert.equal(search.status, 200);
   assert.deepEqual((await search.json()).map((track) => track.title), ["Maré Mansa", "Vento Norte"]);
+  const discovery = await authenticated("/api/search?q=mar%C3%A9").then((response) => response.json());
+  assert.deepEqual(discovery.artists.map((artist) => artist.name), ["Maré Alta"]);
+  assert.deepEqual(discovery.tracks.map((track) => track.title), ["Maré Mansa", "Vento Norte"]);
+  assert.equal((await authenticated("/api/search?q=Cole%C3%A7%C3%A3o").then((response) => response.json())).albums.length, 2);
   const repeatedSearch = await authenticated("/api/tracks?search=mar&search=rock");
   assert.equal(repeatedSearch.status, 400);
 
   const duplicate = await request("/api/auth/register", {
     method: "POST",
-    body: json({ displayName: "Outra", email: "MARINA@example.com", password: "senha-segura-123" })
+    body: json({ displayName: "Outra", nickname: "outra", email: "MARINA@example.com", password: "senha-segura-123" })
   });
   assert.equal(duplicate.status, 409);
+  const duplicateNickname = await request("/api/auth/register", {
+    method: "POST",
+    body: json({ displayName: "Outra pessoa", nickname: "MARINA", email: "outra@example.com", password: "senha-segura-123" })
+  });
+  assert.equal(duplicateNickname.status, 409);
 
-  const created = await authenticated("/api/playlists", { method: "POST", body: json({ name: "Favoritas" }) });
+  const image = `data:image/webp;base64,${Buffer.from("RIFF0000WEBP").toString("base64")}`;
+  const largeImageBytes = Buffer.alloc(32 * 1024);
+  largeImageBytes.write("RIFF", 0);
+  largeImageBytes.write("WEBP", 8);
+  const largeImage = `data:image/webp;base64,${largeImageBytes.toString("base64")}`;
+  assert.equal((await authenticated("/api/me", {
+    method: "PATCH",
+    body: json({ displayName: "Marina", nickname: "marina", email: "marina@example.com", avatar: largeImage })
+  })).status, 200);
+  const created = await authenticated("/api/playlists", { method: "POST", body: json({ name: "Favoritas", cover: image }) });
   assert.equal(created.status, 201);
   const playlist = await created.json();
+  assert.equal(playlist.cover, image);
   assert.equal((await authenticated(`/api/playlists/${playlist.id}/tracks/track-1`, { method: "POST" })).status, 200);
   assert.equal((await authenticated("/api/favorites/track-1", { method: "POST" })).status, 200);
 
   const updatedProfile = await authenticated("/api/me", {
     method: "PATCH",
-    body: json({ displayName: "Marina Silva", email: "marina@example.com" })
+    body: json({ displayName: "Marina Silva", nickname: "marina_silva", email: "marina@example.com", avatar: image })
   });
-  assert.equal((await updatedProfile.json()).displayName, "Marina Silva");
+  const profile = await updatedProfile.json();
+  assert.equal(profile.displayName, "Marina Silva");
+  assert.equal(profile.nickname, "marina_silva");
+  assert.equal(profile.avatar, image);
+  assert.equal((await authenticated("/api/search?q=marina_silva").then((response) => response.json())).accounts[0].email, undefined);
+  assert.equal((await authenticated("/api/search?q=%40marina_silva").then((response) => response.json())).accounts[0].nickname, "marina_silva");
+  assert.equal((await authenticated("/api/search?q=favoritas").then((response) => response.json())).playlists[0].id, playlist.id);
+  const publicAccount = await authenticated(`/api/accounts/${profile.id}`).then((response) => response.json());
+  assert.equal(publicAccount.playlists[0].cover, image);
+  assert.equal(publicAccount.email, undefined);
   const renamed = await authenticated(`/api/playlists/${playlist.id}`, {
     method: "PATCH",
-    body: json({ name: "Noite" })
+    body: json({ name: "Noite", cover: null })
   });
   assert.equal((await renamed.json()).name, "Noite");
+  assert.equal((await authenticated("/api/me", { method: "PATCH", body: json({ displayName: "Marina", nickname: "marina_silva", email: "marina@example.com", avatar: "data:image/webp;base64,invalid" }) })).status, 400);
 
   const secondRegistration = await request("/api/auth/register", {
     method: "POST",
-    body: json({ displayName: "Outra pessoa", email: "outra@example.com", password: "senha-segura-123" })
+    body: json({ displayName: "Outra pessoa", nickname: "outra", email: "outra@example.com", password: "senha-segura-123" })
   });
   const secondCookie = secondRegistration.headers.get("set-cookie").split(";")[0];
   const secondUserRequest = (url, options = {}) => request(url, {
     ...options,
     headers: { ...options.headers, Cookie: secondCookie }
   });
+  assert.equal((await secondUserRequest(`/api/playlists/${playlist.id}`)).status, 200);
+  assert.equal((await secondUserRequest(`/api/playlists/${playlist.id}`, { method: "PATCH", body: json({ name: "Não permitido" }) })).status, 404);
   assert.deepEqual(await (await secondUserRequest("/api/playlists")).json(), []);
   assert.deepEqual(await (await secondUserRequest("/api/favorites")).json(), []);
   assert.equal((await secondUserRequest(`/api/playlists/${playlist.id}`, { method: "DELETE" })).status, 404);
